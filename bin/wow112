@@ -1,0 +1,490 @@
+#!/usr/bin/env bash
+# Launch a user-supplied World of Warcraft 1.12.1 client on Raspberry Pi 5.
+# Default stack: Box86 + 32-bit Wine. Alternate: Box64 + Wine WOW64.
+set -euo pipefail
+
+CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/wow112"
+CONFIG_FILE="$CONFIG_DIR/config"
+DEFAULTS_FILE="/etc/wow112/defaults.env"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+if [[ ! -f "$DEFAULTS_FILE" && -f "$SCRIPT_DIR/../config/defaults.env" ]]; then
+  DEFAULTS_FILE="$SCRIPT_DIR/../config/defaults.env"
+fi
+
+log() { printf '[wow112] %s\n' "$*"; }
+warn() { printf '[wow112] %s\n' "$*" >&2; }
+die() { printf '[wow112] %s\n' "$*" >&2; exit 1; }
+
+usage() {
+  cat <<'EOF'
+Usage: wow112 [options] [command]
+
+Play a World of Warcraft 1.12.1 client you already have. This does not
+download the game.
+
+Commands (default is to play):
+  --init                 Create the Wine prefix, set Windows XP, install core fonts
+  --prepare              Write a first-run Config.wtf / realmlist.wtf if missing
+  --winecfg              Open winecfg for this prefix
+  --winetricks [args]    Run winetricks against this prefix
+  --doctor               Print stack, library, and client checks
+  --help                 Show this help
+
+Options:
+  --client DIR           Save DIR as the client path (the folder that contains WoW.exe)
+  --box64                Use Box64 + Wine WOW64 instead of Box86 + 32-bit Wine
+  --debug                Verbose Wine and Box logs (also leaves a launch log)
+  --resolution WxH       Override RESOLUTION for this run (for example 1920x1080)
+
+Config files:
+  /etc/wow112/defaults.env
+  ~/.config/wow112/config          (overrides; set WOW_DIR, RENDERER, RESOLUTION here)
+
+Examples:
+  wow112 --client "$HOME/Games/WoW1.12.1"
+  wow112
+  wow112 --resolution 1920x1080
+  wow112 --box64
+  wow112 --winetricks vcrun6
+EOF
+}
+
+load_config() {
+  if [[ -f "$DEFAULTS_FILE" ]]; then
+    set -a
+    # shellcheck disable=SC1090
+    source "$DEFAULTS_FILE"
+    set +a
+  else
+    warn "No defaults file at $DEFAULTS_FILE; using built-in fallbacks."
+  fi
+  if [[ -f "$CONFIG_FILE" ]]; then
+    set -a
+    # shellcheck disable=SC1090
+    source "$CONFIG_FILE"
+    set +a
+  fi
+
+  : "${WINE_X86_ROOT:=/opt/wine-x86}"
+  : "${WINE_WOW64_ROOT:=/opt/wine-wow64}"
+  : "${WINEPREFIX_X86:=${HOME}/.wine-wow112}"
+  : "${WINEPREFIX_BOX64:=${HOME}/.wine-wow112-box64}"
+  : "${WOW_DIR:=}"
+  : "${RESOLUTION:=1280x720}"
+  : "${RENDERER:=opengl}"
+  : "${VIRTUAL_DESKTOP:=1}"
+  : "${PULSE_LATENCY_MSEC:=60}"
+  : "${vblank_mode:=0}"
+  : "${BOX86_DYNAREC:=1}"
+  : "${BOX86_DYNAREC_BIGBLOCK:=2}"
+  : "${BOX86_DYNAREC_SAFEFLAGS:=1}"
+  : "${BOX86_DYNAREC_FASTNAN:=1}"
+  : "${BOX86_DYNAREC_FASTROUND:=0}"
+  : "${BOX86_DYNAREC_X87DOUBLE:=1}"
+  : "${BOX86_NOBANNER:=1}"
+  : "${BOX64_DYNAREC:=1}"
+  : "${BOX64_DYNAREC_BIGBLOCK:=2}"
+  : "${BOX64_DYNAREC_SAFEFLAGS:=1}"
+  : "${BOX64_DYNAREC_FASTNAN:=1}"
+  : "${BOX64_DYNAREC_FASTROUND:=0}"
+  : "${BOX64_DYNAREC_X87DOUBLE:=1}"
+  : "${BOX64_NOBANNER:=1}"
+}
+
+set_config() {
+  local key="$1" value="$2" tmp quoted
+  quoted="$(printf '%q' "$value")"
+  mkdir -p "$CONFIG_DIR"
+  touch "$CONFIG_FILE"
+  tmp="$(mktemp)"
+  grep -v "^${key}=" "$CONFIG_FILE" >"$tmp" || true
+  printf '%s=%s\n' "$key" "$quoted" >>"$tmp"
+  mv "$tmp" "$CONFIG_FILE"
+}
+
+apply_runtime() {
+  local mode="$1"
+  local soft="${2:-0}"
+  if [[ "$mode" == "box64" ]]; then
+    export WINEPREFIX="$WINEPREFIX_BOX64"
+    export WINEARCH=win64
+    WINE_BIN="${WINE_WOW64_ROOT}/bin/wine"
+    BOX_BIN="$(command -v box64 || true)"
+    if [[ -z "$BOX_BIN" ]]; then
+      if [[ "$soft" == "1" ]]; then
+        warn "box64 is not on PATH"
+      else
+        die "box64 is not on PATH. Run install.sh first."
+      fi
+    fi
+  else
+    export WINEPREFIX="$WINEPREFIX_X86"
+    export WINEARCH=win32
+    WINE_BIN="${WINE_X86_ROOT}/bin/wine"
+    BOX_BIN="$(command -v box86 || true)"
+    if [[ -z "$BOX_BIN" ]]; then
+      if [[ "$soft" == "1" ]]; then
+        warn "box86 is not on PATH"
+      else
+        die "box86 is not on PATH. Run install.sh first."
+      fi
+    fi
+  fi
+  if [[ ! -f "$WINE_BIN" ]]; then
+    if [[ "$soft" == "1" ]]; then
+      warn "Wine loader not found at $WINE_BIN"
+    else
+      die "Wine loader not found at $WINE_BIN. Run install.sh first."
+    fi
+  fi
+
+  export WINEPREFIX WINEARCH
+  export PULSE_LATENCY_MSEC vblank_mode
+  export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-mscoree,mshtml=}"
+  export BOX86_DYNAREC BOX86_DYNAREC_BIGBLOCK BOX86_DYNAREC_SAFEFLAGS
+  export BOX86_DYNAREC_FASTNAN BOX86_DYNAREC_FASTROUND BOX86_DYNAREC_X87DOUBLE
+  export BOX86_NOBANNER
+  export BOX64_DYNAREC BOX64_DYNAREC_BIGBLOCK BOX64_DYNAREC_SAFEFLAGS
+  export BOX64_DYNAREC_FASTNAN BOX64_DYNAREC_FASTROUND BOX64_DYNAREC_X87DOUBLE
+  export BOX64_NOBANNER
+  if [[ -n "${MESA_GL_VERSION_OVERRIDE:-}" ]]; then
+    export MESA_GL_VERSION_OVERRIDE
+  else
+    unset MESA_GL_VERSION_OVERRIDE || true
+  fi
+  if [[ -n "${MESA_GLSL_VERSION_OVERRIDE:-}" ]]; then
+    export MESA_GLSL_VERSION_OVERRIDE
+  else
+    unset MESA_GLSL_VERSION_OVERRIDE || true
+  fi
+
+  if [[ "${DEBUG:-0}" == "1" ]]; then
+    export WINEDEBUG="+all"
+    export BOX86_LOG=1 BOX86_NOBANNER=0
+    export BOX64_LOG=1 BOX64_NOBANNER=0
+  else
+    export WINEDEBUG="${WINEDEBUG:--all}"
+  fi
+}
+
+have_display() {
+  [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]]
+}
+
+run_maybe_xvfb() {
+  if have_display; then
+    "$@"
+  else
+    command -v xvfb-run >/dev/null 2>&1 || die "No graphical session and xvfb-run is not installed."
+    xvfb-run -a "$@"
+  fi
+}
+
+# Wine looks up wineserver next to its real binary; binfmt must route that
+# x86/x86_64 ELF. Shims let tools such as winetricks find `wine` on PATH.
+make_shims() {
+  local shim tool wine_dir
+  wine_dir="$(dirname "$WINE_BIN")"
+  shim="$(mktemp -d)"
+  for tool in wine wineserver wineboot winecfg regedit msiexec; do
+    if [[ -e "$wine_dir/$tool" ]]; then
+      cat >"$shim/$tool" <<EOF
+#!/bin/sh
+exec $(printf '%q' "$BOX_BIN") $(printf '%q' "$wine_dir/$tool") "\$@"
+EOF
+      chmod 0755 "$shim/$tool"
+    fi
+  done
+  printf '%s\n' "$shim"
+}
+
+with_shims() {
+  local shim old_path rc
+  shim="$(make_shims)"
+  old_path="$PATH"
+  export PATH="${shim}:${PATH}"
+  set +e
+  "$@"
+  rc=$?
+  set -e
+  export PATH="$old_path"
+  rm -rf "$shim"
+  return "$rc"
+}
+
+find_wow_exe() {
+  local dir="$1" f base
+  [[ -d "$dir" ]] || return 1
+  shopt -s nullglob
+  for f in "$dir"/*; do
+    [[ -f "$f" ]] || continue
+    base="$(basename "$f")"
+    if [[ "${base,,}" == "wow.exe" ]]; then
+      printf '%s\n' "$f"
+      shopt -u nullglob
+      return 0
+    fi
+  done
+  shopt -u nullglob
+  return 1
+}
+
+prepare_client() {
+  local dir="$1"
+  local cfg="$dir/WTF/Config.wtf"
+  local realm="$dir/realmlist.wtf"
+  mkdir -p "$dir/WTF"
+  if [[ ! -f "$cfg" ]]; then
+    cat >"$cfg" <<EOF
+SET readTOS "1"
+SET readEULA "1"
+SET movie "0"
+SET gxWindow "1"
+SET gxMaximize "0"
+SET gxResolution "${RESOLUTION}"
+SET gxRefresh "60"
+SET gxVSync "0"
+SET gxCursor "1"
+SET gxMultisample "1"
+EOF
+    log "Wrote $cfg"
+  else
+    log "Keeping existing $cfg"
+  fi
+  if [[ ! -f "$realm" ]]; then
+    printf '%s\n' 'set realmlist 127.0.0.1' >"$realm"
+    log "Wrote placeholder $realm"
+    log "Edit realmlist.wtf before you try to log in. 127.0.0.1 is not a server."
+  fi
+}
+
+wine_cmd() {
+  run_maybe_xvfb "$BOX_BIN" "$WINE_BIN" "$@"
+}
+
+sync_desktop_registry() {
+  if [[ "${VIRTUAL_DESKTOP:-1}" == "1" ]]; then
+    wine_cmd reg add 'HKCU\Software\Wine\Explorer' /v Desktop /t REG_SZ /d wow112 /f >/dev/null
+    wine_cmd reg add 'HKCU\Software\Wine\Explorer\Desktops' /v wow112 /t REG_SZ /d "$RESOLUTION" /f >/dev/null
+  else
+    wine_cmd reg delete 'HKCU\Software\Wine\Explorer' /v Desktop /f >/dev/null 2>&1 || true
+  fi
+}
+
+cmd_init() {
+  log "Initializing $( [[ "$MODE" == box64 ]] && echo 'Box64/WOW64' || echo 'Box86/x86' ) prefix at $WINEPREFIX"
+  mkdir -p "$(dirname "$WINEPREFIX")"
+  wine_cmd wineboot --init
+  wine_cmd reg add 'HKCU\Software\Wine' /v Version /t REG_SZ /d winxp /f >/dev/null
+  wine_cmd reg add 'HKCU\Software\Wine\Drivers' /v Audio /t REG_SZ /d pulse /f >/dev/null
+  wine_cmd reg add 'HKCU\Software\Wine\WineDbg' /v ShowCrashDialog /t REG_DWORD /d 0 /f >/dev/null
+  if [[ "$RENDERER" == "d3d" ]]; then
+    # Serialized command streams are slower but less crashy for this old client.
+    wine_cmd reg add 'HKCU\Software\Wine\Direct3D' /v csmt /t REG_DWORD /d 0 /f >/dev/null || true
+  fi
+  sync_desktop_registry || warn "Could not set the virtual desktop size."
+  if command -v winetricks >/dev/null 2>&1; then
+    log "Installing core fonts into the prefix (needs network; failure is non-fatal)."
+    if ! WINETRICKS_LATEST_VERSION_CHECK=disabled with_shims run_maybe_xvfb winetricks -q corefonts; then
+      warn "winetricks corefonts failed. Game UI fonts ship with the client; Wine dialogs may look sparse."
+    fi
+  else
+    warn "winetricks is not installed; skipped core fonts."
+  fi
+  log "Prefix ready: $WINEPREFIX"
+}
+
+cmd_prepare() {
+  [[ -n "$WOW_DIR" ]] || die "No client directory. Run: wow112 --client /path/to/WoW"
+  [[ -d "$WOW_DIR" ]] || die "Client directory does not exist: $WOW_DIR"
+  prepare_client "$WOW_DIR"
+  local exe
+  exe="$(find_wow_exe "$WOW_DIR")" || die "WoW.exe not found in $WOW_DIR"
+  log "Client executable: $exe"
+}
+
+cmd_play() {
+  have_display || die "No graphical session. Run wow112 on the Pi desktop, or use ssh with X11/Wayland forwarding."
+  [[ -n "$WOW_DIR" ]] || die "No client directory. Run: wow112 --client /path/to/WoW"
+  [[ -d "$WOW_DIR" ]] || die "Client directory does not exist: $WOW_DIR"
+  local exe
+  exe="$(find_wow_exe "$WOW_DIR")" || die "WoW.exe not found in $WOW_DIR (looked for wow.exe, any case)."
+  if [[ ! -d "$WINEPREFIX/drive_c" ]]; then
+    cmd_init
+  else
+    sync_desktop_registry || warn "Could not refresh the virtual desktop size."
+  fi
+  prepare_client "$WOW_DIR"
+
+  local -a args=()
+  case "$RENDERER" in
+    opengl) args+=(-opengl) ;;
+    d3d) args+=(-d3d) ;;
+    *) die "RENDERER must be opengl or d3d (got '$RENDERER')." ;;
+  esac
+  # Skip the dead official patcher. Without this, WoW.exe tries to update and exits.
+  args+=(-uptodate)
+  if ((${#EXTRA[@]})); then
+    args+=("${EXTRA[@]}")
+  fi
+
+  log "Launching $exe"
+  log "Runtime: $BOX_BIN + $WINE_BIN  prefix: $WINEPREFIX  renderer: $RENDERER"
+  cd "$WOW_DIR"
+  if [[ "${DEBUG:-0}" == "1" ]]; then
+    mkdir -p "${XDG_STATE_HOME:-$HOME/.local/state}/wow112"
+    local logfile="${XDG_STATE_HOME:-$HOME/.local/state}/wow112/launch.log"
+    log "Debug log: $logfile"
+    exec > >(tee -a "$logfile") 2>&1
+  fi
+  exec "$BOX_BIN" "$WINE_BIN" "$exe" "${args[@]}"
+}
+
+cmd_winecfg() {
+  have_display || die "winecfg needs a graphical session."
+  exec "$BOX_BIN" "$WINE_BIN" winecfg
+}
+
+cmd_winetricks() {
+  command -v winetricks >/dev/null 2>&1 || die "winetricks is not installed."
+  WINETRICKS_LATEST_VERSION_CHECK=disabled with_shims run_maybe_xvfb winetricks "${EXTRA[@]}"
+}
+
+cmd_doctor() {
+  local model="unknown" exe gl
+  if [[ -r /proc/device-tree/model ]]; then
+    model="$(tr -d '\0' </proc/device-tree/model)"
+  fi
+  log "model: $model"
+  log "uname: $(uname -m) $(uname -r)"
+  log "page size: $(getconf PAGE_SIZE 2>/dev/null || echo unknown)"
+  log "display: DISPLAY=${DISPLAY:-} WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-}"
+  if command -v box86 >/dev/null 2>&1; then
+    log "box86: $(command -v box86)"
+  else
+    warn "box86: not on PATH"
+  fi
+  if command -v box64 >/dev/null 2>&1; then
+    log "box64: $(command -v box64)"
+  else
+    warn "box64: not on PATH"
+  fi
+  for conf in /proc/sys/fs/binfmt_misc/box86 /proc/sys/fs/binfmt_misc/box64; do
+    if [[ -e "$conf" ]]; then
+      log "binfmt: $conf registered"
+    else
+      warn "binfmt: $conf missing (reboot, or: sudo systemctl restart systemd-binfmt)"
+    fi
+  done
+  if [[ -f "$WINE_BIN" && -n "$BOX_BIN" ]]; then
+    log "wine: $WINE_BIN"
+    if "$BOX_BIN" "$WINE_BIN" --version; then
+      :
+    else
+      warn "wine --version failed"
+    fi
+  else
+    warn "wine loader missing or emulator missing: ${WINE_BIN:-unknown}"
+  fi
+  gl="$(find /usr/lib/arm-linux-gnueabihf /lib/arm-linux-gnueabihf -name 'libGL.so.1' -print -quit 2>/dev/null || true)"
+  if [[ -n "$gl" ]]; then
+    log "armhf libGL: $gl"
+  else
+    warn "armhf libGL.so.1 not found. Box86 Wine needs it. Re-run install.sh."
+  fi
+  log "prefix: $WINEPREFIX"
+  log "client: ${WOW_DIR:-<unset>}"
+  if [[ -n "$WOW_DIR" && -d "$WOW_DIR" ]]; then
+    if exe="$(find_wow_exe "$WOW_DIR")"; then
+      log "WoW.exe: $exe"
+    else
+      warn "WoW.exe not found in $WOW_DIR"
+    fi
+    if [[ -f "$WOW_DIR/realmlist.wtf" ]]; then
+      log "realmlist.wtf: $(head -n 1 "$WOW_DIR/realmlist.wtf")"
+    else
+      warn "realmlist.wtf missing (wow112 --prepare will write a placeholder)"
+    fi
+  fi
+}
+
+MODE="x86"
+DEBUG=0
+COMMAND="play"
+CLIENT=""
+RESOLUTION_OVERRIDE=""
+EXTRA=()
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -h|--help|help) COMMAND="help"; shift ;;
+    --init) COMMAND="init"; shift ;;
+    --prepare) COMMAND="prepare"; shift ;;
+    --winecfg) COMMAND="winecfg"; shift ;;
+    --doctor) COMMAND="doctor"; shift ;;
+    --box64) MODE="box64"; shift ;;
+    --debug) DEBUG=1; shift ;;
+    --client)
+      [[ $# -ge 2 ]] || die "--client needs a directory"
+      CLIENT="$2"
+      shift 2
+      ;;
+    --resolution)
+      [[ $# -ge 2 ]] || die "--resolution needs WxH, for example 1280x720"
+      RESOLUTION_OVERRIDE="$2"
+      shift 2
+      ;;
+    --winetricks)
+      COMMAND="winetricks"
+      shift
+      EXTRA=("$@")
+      break
+      ;;
+    --)
+      shift
+      EXTRA=("$@")
+      break
+      ;;
+    *)
+      die "Unknown argument: $1 (try wow112 --help)"
+      ;;
+  esac
+done
+
+if [[ "$COMMAND" == "help" ]]; then
+  usage
+  exit 0
+fi
+
+load_config
+export DEBUG
+
+if [[ -n "$RESOLUTION_OVERRIDE" ]]; then
+  RESOLUTION="$RESOLUTION_OVERRIDE"
+  export RESOLUTION
+fi
+
+if [[ -n "$CLIENT" ]]; then
+  [[ -d "$CLIENT" ]] || die "Not a directory: $CLIENT"
+  CLIENT="$(cd "$CLIENT" && pwd)"
+  set_config WOW_DIR "$CLIENT"
+  WOW_DIR="$CLIENT"
+  log "Saved client directory: $WOW_DIR"
+fi
+
+if [[ "$COMMAND" == "doctor" ]]; then
+  apply_runtime "$MODE" 1
+else
+  apply_runtime "$MODE"
+fi
+
+case "$COMMAND" in
+  init) cmd_init ;;
+  prepare) cmd_prepare ;;
+  play) cmd_play ;;
+  winecfg) cmd_winecfg ;;
+  winetricks) cmd_winetricks ;;
+  doctor) cmd_doctor ;;
+  *) die "Unknown command: $COMMAND" ;;
+esac
