@@ -182,6 +182,11 @@ install_available() {
       found+=("$candidate")
       continue
     fi
+    # Names that already end in t64 must not become *t64t64.
+    if [[ "$pkg" == *t64 ]]; then
+      warn "No ${pkg}${arch:+:$arch} in this distro; skipping."
+      continue
+    fi
     if [[ -n "$arch" ]]; then
       candidate="${pkg}t64:${arch}"
     else
@@ -353,27 +358,27 @@ LIBS=(
   libsm6
   libfreetype6
   libfontconfig1
-  libasound2
+  libasound2t64
   libasound2-plugins
   libpulse0
   libdbus-1-3
   libudev1
-  libgnutls30
-  libcups2
+  libgnutls30t64
+  libcups2t64
   libgssapi-krb5-2
   libkrb5-3
-  libssl3
+  libssl3t64
   zlib1g
   libusb-1.0-0
   libxml2
-  libpng16-16
+  libpng16-16t64
   libjpeg62-turbo
   libcap2
   libncurses6
   libtinfo6
   libstdc++6
   libc6
-  libglib2.0-0
+  libglib2.0-0t64
   libnss3
   libnspr4
   libunwind8
