@@ -565,7 +565,7 @@ if [[ -n "$CLIENT" ]]; then
 fi
 
 if [[ "$SKIP_PREFIX" -eq 0 ]]; then
-  log "Creating the Box86 Wine prefix (Windows XP, core fonts, virtual desktop)."
+  log "Creating the Box86 Wine prefix (Windows XP, core fonts)."
   if ! /usr/local/bin/wow112 --init; then
     warn "Prefix setup failed. After a reboot, run: wow112 --init"
   fi
