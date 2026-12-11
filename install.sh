@@ -31,6 +31,94 @@ warn() { printf '\033[1;33m[install]\033[0m %s\n' "$*" >&2; }
 die() { printf '\033[1;31m[install]\033[0m %s\n' "$*" >&2; exit 1; }
 trap 'die "Failed at line $LINENO. Scroll up for the compiler or apt error."' ERR
 
+# Box86 cannot map wineserver's 4K ELF segments on a 16K page kernel.
+# Return only for 4096. Anything else exits before clones and compiles.
+gate_kernel_page_size() {
+  local page cfg img tmp line trimmed
+  local -a lines=()
+  local has_good=0 replaced=0
+
+  if [[ -n "${WOW112_PAGE_SIZE+x}" ]]; then
+    page="$WOW112_PAGE_SIZE"
+  else
+    page="$(getconf PAGE_SIZE 2>/dev/null || echo unknown)"
+  fi
+  if [[ "$page" == "4096" ]]; then
+    return 0
+  fi
+  if [[ "$page" != "16384" ]]; then
+    die "Kernel page size is ${page}. Box86 needs 4096 and will not continue."
+  fi
+
+  if [[ -n "${WOW112_BOOT_CONFIG+x}" ]]; then
+    cfg="$WOW112_BOOT_CONFIG"
+  elif [[ -f /boot/firmware/config.txt ]]; then
+    cfg=/boot/firmware/config.txt
+  elif [[ -f /boot/config.txt ]]; then
+    cfg=/boot/config.txt
+  else
+    die "Boot config was not found (/boot/firmware/config.txt or /boot/config.txt)."
+  fi
+
+  if [[ -n "${WOW112_KERNEL_IMAGE+x}" ]]; then
+    img="$WOW112_KERNEL_IMAGE"
+  else
+    img="$(dirname "$cfg")/kernel8.img"
+  fi
+
+  if [[ ! -f "$img" ]]; then
+    # Test overrides and the page-check-only path must not call sudo or apt.
+    if [[ -n "${WOW112_BOOT_CONFIG+x}" || "${WOW112_PAGE_CHECK_ONLY:-}" == "1" ]]; then
+      die "kernel8.img is missing. Install linux-image-rpi-v8, then run install.sh again."
+    fi
+    log "Installing linux-image-rpi-v8 so the 4K kernel image is present"
+    sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get install -y linux-image-rpi-v8
+    if [[ ! -f "$img" ]]; then
+      die "linux-image-rpi-v8 did not provide kernel8.img."
+    fi
+  fi
+
+  [[ -f "$cfg" ]] || die "Boot config was not found: $cfg"
+  mapfile -t lines < "$cfg"
+  for line in "${lines[@]+"${lines[@]}"}"; do
+    trimmed="${line#"${line%%[![:space:]]*}"}"
+    trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
+    if [[ -n "$trimmed" && "${trimmed:0:1}" != "#" && "$trimmed" == "kernel=kernel8.img" ]]; then
+      has_good=1
+      break
+    fi
+  done
+
+  tmp="$(mktemp)"
+  for line in "${lines[@]+"${lines[@]}"}"; do
+    trimmed="${line#"${line%%[![:space:]]*}"}"
+    trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
+    if [[ -n "$trimmed" && "${trimmed:0:1}" != "#" && "$trimmed" == kernel=* ]]; then
+      if [[ "$has_good" -eq 1 ]]; then
+        if [[ "$trimmed" == "kernel=kernel8.img" && "$replaced" -eq 0 ]]; then
+          printf '%s\n' "$line" >> "$tmp"
+          replaced=1
+        fi
+      elif [[ "$replaced" -eq 0 ]]; then
+        printf '%s\n' "kernel=kernel8.img" >> "$tmp"
+        replaced=1
+      fi
+    else
+      printf '%s\n' "$line" >> "$tmp"
+    fi
+  done
+  if [[ "$has_good" -eq 0 && "$replaced" -eq 0 ]]; then
+    printf '%s\n' "kernel=kernel8.img" >> "$tmp"
+  fi
+  if [[ -n "${WOW112_BOOT_CONFIG+x}" ]]; then
+    cat "$tmp" > "$cfg"
+  else
+    sudo tee "$cfg" >/dev/null < "$tmp"
+  fi
+  rm -f "$tmp"
+  die "Box86 cannot map wineserver when the page size is 16384. kernel=kernel8.img is set. reboot so the 4K kernel loads, then run install.sh again."
+}
+
 usage() {
   cat <<'EOF'
 Usage: bash install.sh [options]
@@ -54,6 +142,12 @@ Options:
   -h, --help       Show this help
 EOF
 }
+
+if [[ "${WOW112_PAGE_CHECK_ONLY:-}" == "1" ]]; then
+  gate_kernel_page_size
+  printf '%s\n' "page size ok"
+  exit 0
+fi
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -127,8 +221,8 @@ else
   BOX64_CMAKE=(-DARM64=1 -DARM_DYNAREC=ON)
 fi
 
-PAGE_SIZE="$(getconf PAGE_SIZE 2>/dev/null || echo unknown)"
-log "Kernel page size: $PAGE_SIZE (compiling on this machine matches that size)"
+gate_kernel_page_size
+log "Kernel page size: 4096"
 
 MEM_MB="$(awk '/MemTotal/ {printf "%d", $2/1024}' /proc/meminfo)"
 if [[ -z "${JOBS:-}" ]]; then
