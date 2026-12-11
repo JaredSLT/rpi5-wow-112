@@ -90,7 +90,7 @@ MESA_GLSL_VERSION_OVERRIDE=
 - **Missing `libGL.so.1`.** The armhf copy is required. Re-run `bash install.sh`. A third-party apt source that has no armhf packages will make `apt update` fail after multiarch is enabled; add `[arch=arm64]` to that source's line.
 - **Sound crackle.** `PULSE_LATENCY_MSEC=60` is already set. Pi OS uses PipeWire's Pulse compatibility (`pipewire-pulse`).
 - **Login or patcher window and then exit.** Confirm the client is 1.12.1 and that you are launching via `wow112`, which adds `-uptodate`.
-- **Page size.** `getconf PAGE_SIZE` on newer Pi OS images may be 16384 or 4096. These binaries are compiled on the machine that runs them, so they match. Don't copy a Box64 binary built on a different page size over `/usr/local/bin/box64`.
+- **Page size.** A page size of 16384 makes Box86 fail to map wineserver. `install.sh` writes `kernel=kernel8.img` (installing `linux-image-rpi-v8` when `kernel8.img` is absent) and stops until reboot. Don't copy a Box64 binary built on a different page size over `/usr/local/bin/box64`.
 
 Vanilla under Box86 is CPU-bound. 720p is the sensible starting point. Expect it to be playable, not native.
 
