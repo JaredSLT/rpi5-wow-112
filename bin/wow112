@@ -73,8 +73,12 @@ load_config() {
   : "${WOW_DIR:=}"
   : "${RESOLUTION:=1280x720}"
   : "${RENDERER:=opengl}"
-  : "${VIRTUAL_DESKTOP:=1}"
+  : "${VIRTUAL_DESKTOP:=0}"
   : "${PULSE_LATENCY_MSEC:=60}"
+  # Empty stays empty so a user config can clear the hide.
+  if [[ -z "${MESA_EXTENSION_OVERRIDE+x}" ]]; then
+    MESA_EXTENSION_OVERRIDE="-GL_ARB_vertex_buffer_object"
+  fi
   : "${vblank_mode:=0}"
   : "${BOX86_DYNAREC:=1}"
   : "${BOX86_DYNAREC_BIGBLOCK:=2}"
@@ -158,6 +162,11 @@ apply_runtime() {
   else
     unset MESA_GLSL_VERSION_OVERRIDE || true
   fi
+  if [[ -n "${MESA_EXTENSION_OVERRIDE:-}" ]]; then
+    export MESA_EXTENSION_OVERRIDE
+  else
+    unset MESA_EXTENSION_OVERRIDE || true
+  fi
 
   if [[ "${DEBUG:-0}" == "1" ]]; then
     export WINEDEBUG="+all"
@@ -230,13 +239,44 @@ find_wow_exe() {
   return 1
 }
 
+# Rewrite gxWindow and gxMaximize in place. Other lines stay byte for byte.
+apply_fullscreen_config() {
+  local file="$1" tmp line key
+  local have_window=0 have_max=0
+  [[ -n "$file" && -f "$file" ]] || return 0
+  tmp="$(mktemp)"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    key=""
+    if [[ "$line" =~ ^SET[[:space:]]+\"?(gxWindow|gxMaximize)\"?([[:space:]]|$) ]]; then
+      key="${BASH_REMATCH[1]}"
+    fi
+    if [[ "$key" == "gxWindow" ]]; then
+      printf '%s\n' 'SET gxWindow "0"' >>"$tmp"
+      have_window=1
+    elif [[ "$key" == "gxMaximize" ]]; then
+      printf '%s\n' 'SET gxMaximize "0"' >>"$tmp"
+      have_max=1
+    else
+      printf '%s\n' "$line" >>"$tmp"
+    fi
+  done <"$file"
+  if [[ "$have_window" -eq 0 ]]; then
+    printf '%s\n' 'SET gxWindow "0"' >>"$tmp"
+  fi
+  if [[ "$have_max" -eq 0 ]]; then
+    printf '%s\n' 'SET gxMaximize "0"' >>"$tmp"
+  fi
+  mv "$tmp" "$file"
+}
+
 prepare_client() {
   local dir="$1"
   local cfg="$dir/WTF/Config.wtf"
   local realm="$dir/realmlist.wtf"
   mkdir -p "$dir/WTF"
   if [[ ! -f "$cfg" ]]; then
-    cat >"$cfg" <<EOF
+    if [[ "${VIRTUAL_DESKTOP:-0}" == "1" ]]; then
+      cat >"$cfg" <<EOF
 SET readTOS "1"
 SET readEULA "1"
 SET movie "0"
@@ -248,9 +288,26 @@ SET gxVSync "0"
 SET gxCursor "1"
 SET gxMultisample "1"
 EOF
+    else
+      cat >"$cfg" <<EOF
+SET readTOS "1"
+SET readEULA "1"
+SET movie "0"
+SET gxWindow "0"
+SET gxMaximize "0"
+SET gxResolution "${RESOLUTION}"
+SET gxRefresh "60"
+SET gxVSync "0"
+SET gxCursor "1"
+SET gxMultisample "1"
+EOF
+    fi
     log "Wrote $cfg"
   else
     log "Keeping existing $cfg"
+  fi
+  if [[ "${VIRTUAL_DESKTOP:-0}" != "1" ]]; then
+    apply_fullscreen_config "$cfg"
   fi
   if [[ ! -f "$realm" ]]; then
     printf '%s\n' 'set realmlist 127.0.0.1' >"$realm"
@@ -264,11 +321,13 @@ wine_cmd() {
 }
 
 sync_desktop_registry() {
-  if [[ "${VIRTUAL_DESKTOP:-1}" == "1" ]]; then
+  if [[ "${VIRTUAL_DESKTOP:-0}" == "1" ]]; then
     wine_cmd reg add 'HKCU\Software\Wine\Explorer' /v Desktop /t REG_SZ /d wow112 /f >/dev/null
     wine_cmd reg add 'HKCU\Software\Wine\Explorer\Desktops' /v wow112 /t REG_SZ /d "$RESOLUTION" /f >/dev/null
   else
     wine_cmd reg delete 'HKCU\Software\Wine\Explorer' /v Desktop /f >/dev/null 2>&1 || true
+    wine_cmd reg delete 'HKCU\Software\Wine\Explorer\Desktops' /v wow112 /f >/dev/null 2>&1 || true
+    wine_cmd reg add 'HKCU\Software\Wine\X11 Driver' /v GrabFullscreen /t REG_SZ /d Y /f >/dev/null
   fi
 }
 
@@ -408,6 +467,12 @@ cmd_doctor() {
     fi
   fi
 }
+
+if [[ "${WOW112_SELF_TEST:-}" == "1" ]]; then
+  apply_fullscreen_config "${WOW112_SELF_TEST_CONFIG:-}"
+  printf '%s\n' "fullscreen desktop off"
+  exit 0
+fi
 
 MODE="x86"
 DEBUG=0

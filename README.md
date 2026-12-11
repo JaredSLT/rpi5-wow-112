@@ -59,7 +59,8 @@ The launcher:
 
 - `cd`s into the client directory
 - passes `-opengl -uptodate` (`-uptodate` stops the client from trying to patch itself against the defunct official patch server)
-- uses a Wine virtual desktop at `1280x720`
+- starts fullscreen (`gxWindow` 0) with no Wine virtual desktop, at `RESOLUTION`
+- hides `GL_ARB_vertex_buffer_object` so the 1.12.1 scene background draws
 - pins x87 dynarec settings toward accuracy. This client is touchy about floating point.
 - forces Mesa down to OpenGL 2.1 compatibility, which matches the 2006 renderer
 
@@ -76,11 +77,12 @@ If `WTF/Config.wtf` or `realmlist.wtf` is missing, the first launch writes them.
 | `wow112 --debug` | `WINEDEBUG=+all` and Box logs under `~/.local/state/wow112/launch.log` |
 | `wow112 --winetricks vcrun6` | Extra prefix components, if you want them |
 
-Overrides live in `~/.config/wow112/config` (sourced after `/etc/wow112/defaults.env`). Set `RENDERER=d3d` to drop `-opengl` and pass `-d3d` instead. Set `VIRTUAL_DESKTOP=0` to let the client manage its own window. Clear the Mesa override with an empty value:
+Overrides live in `~/.config/wow112/config` (sourced after `/etc/wow112/defaults.env`). Set `RENDERER=d3d` to drop `-opengl` and pass `-d3d` instead. Set `VIRTUAL_DESKTOP=1` to bring the virtual desktop back. Clear a Mesa override with an empty value:
 
 ```bash
 MESA_GL_VERSION_OVERRIDE=
 MESA_GLSL_VERSION_OVERRIDE=
+MESA_EXTENSION_OVERRIDE=
 ```
 
 ## If it doesn't start
