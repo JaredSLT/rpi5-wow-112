@@ -59,8 +59,8 @@ The launcher:
 
 - `cd`s into the client directory
 - passes `-opengl -uptodate` (`-uptodate` stops the client from trying to patch itself against the defunct official patch server)
-- starts fullscreen (`gxWindow` 0) with no Wine virtual desktop, at `RESOLUTION`
-- hides `GL_ARB_vertex_buffer_object` so the 1.12.1 scene background draws
+- starts maximized (`gxWindow` 1, `gxMaximize` 1) with no Wine virtual desktop, at `RESOLUTION`
+- Wine hides `GL_ARB_vertex_buffer_object` from the client (`DisabledExtensions`) so the 1.12.1 scene background draws
 - pins x87 dynarec settings toward accuracy. This client is touchy about floating point.
 - forces Mesa down to OpenGL 2.1 compatibility, which matches the 2006 renderer
 
@@ -82,7 +82,6 @@ Overrides live in `~/.config/wow112/config` (sourced after `/etc/wow112/defaults
 ```bash
 MESA_GL_VERSION_OVERRIDE=
 MESA_GLSL_VERSION_OVERRIDE=
-MESA_EXTENSION_OVERRIDE=
 ```
 
 ## If it doesn't start

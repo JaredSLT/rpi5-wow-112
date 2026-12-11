@@ -75,9 +75,10 @@ load_config() {
   : "${RENDERER:=opengl}"
   : "${VIRTUAL_DESKTOP:=0}"
   : "${PULSE_LATENCY_MSEC:=60}"
-  # Empty stays empty so a user config can clear the hide.
-  if [[ -z "${MESA_EXTENSION_OVERRIDE+x}" ]]; then
-    MESA_EXTENSION_OVERRIDE="-GL_ARB_vertex_buffer_object"
+  # That Mesa value makes the client exit when the GL window opens. Wine hides
+  # the extension instead, including a value already saved in the user config.
+  if [[ "${MESA_EXTENSION_OVERRIDE-}" == "-GL_ARB_vertex_buffer_object" ]]; then
+    unset MESA_EXTENSION_OVERRIDE
   fi
   : "${vblank_mode:=0}"
   : "${BOX86_DYNAREC:=1}"
@@ -239,7 +240,7 @@ find_wow_exe() {
   return 1
 }
 
-# Rewrite gxWindow and gxMaximize in place. Other lines stay byte for byte.
+# Rewrite gxWindow and gxMaximize to a maximized window. Other lines stay byte for byte.
 apply_fullscreen_config() {
   local file="$1" tmp line key
   local have_window=0 have_max=0
@@ -251,20 +252,20 @@ apply_fullscreen_config() {
       key="${BASH_REMATCH[1]}"
     fi
     if [[ "$key" == "gxWindow" ]]; then
-      printf '%s\n' 'SET gxWindow "0"' >>"$tmp"
+      printf '%s\n' 'SET gxWindow "1"' >>"$tmp"
       have_window=1
     elif [[ "$key" == "gxMaximize" ]]; then
-      printf '%s\n' 'SET gxMaximize "0"' >>"$tmp"
+      printf '%s\n' 'SET gxMaximize "1"' >>"$tmp"
       have_max=1
     else
       printf '%s\n' "$line" >>"$tmp"
     fi
   done <"$file"
   if [[ "$have_window" -eq 0 ]]; then
-    printf '%s\n' 'SET gxWindow "0"' >>"$tmp"
+    printf '%s\n' 'SET gxWindow "1"' >>"$tmp"
   fi
   if [[ "$have_max" -eq 0 ]]; then
-    printf '%s\n' 'SET gxMaximize "0"' >>"$tmp"
+    printf '%s\n' 'SET gxMaximize "1"' >>"$tmp"
   fi
   mv "$tmp" "$file"
 }
@@ -293,8 +294,8 @@ EOF
 SET readTOS "1"
 SET readEULA "1"
 SET movie "0"
-SET gxWindow "0"
-SET gxMaximize "0"
+SET gxWindow "1"
+SET gxMaximize "1"
 SET gxResolution "${RESOLUTION}"
 SET gxRefresh "60"
 SET gxVSync "0"
@@ -327,7 +328,8 @@ sync_desktop_registry() {
   else
     wine_cmd reg delete 'HKCU\Software\Wine\Explorer' /v Desktop /f >/dev/null 2>&1 || true
     wine_cmd reg delete 'HKCU\Software\Wine\Explorer\Desktops' /v wow112 /f >/dev/null 2>&1 || true
-    wine_cmd reg add 'HKCU\Software\Wine\X11 Driver' /v GrabFullscreen /t REG_SZ /d Y /f >/dev/null
+    wine_cmd reg delete 'HKCU\Software\Wine\X11 Driver' /v GrabFullscreen /f >/dev/null 2>&1 || true
+    wine_cmd reg add 'HKCU\Software\Wine\OpenGL' /v DisabledExtensions /t REG_SZ /d GL_ARB_vertex_buffer_object /f >/dev/null
   fi
 }
 
@@ -470,7 +472,7 @@ cmd_doctor() {
 
 if [[ "${WOW112_SELF_TEST:-}" == "1" ]]; then
   apply_fullscreen_config "${WOW112_SELF_TEST_CONFIG:-}"
-  printf '%s\n' "fullscreen desktop off"
+  printf '%s\n' "maximized desktop off"
   exit 0
 fi
 
